@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:daily_inc/src/core/run_clock.dart';
 import 'package:daily_inc/src/data/data_manager.dart';
 import 'package:daily_inc/src/models/daily_thing.dart';
+import 'package:daily_inc/src/services/keep_alive_service.dart';
 import 'package:daily_inc/src/services/notification_service.dart';
 import 'package:daily_inc/src/views/helpers/audio_helper.dart';
 import 'package:daily_inc/src/models/history_entry.dart';
@@ -87,6 +89,8 @@ class _TimerViewState extends State<TimerView> {
   Timer? _nextTaskNameTimer;
 
   late double _todaysTargetMinutes;
+  final RunClock _clock = RunClock();
+  String? _notifiedText;
 
   // Screen dimmer variables
   bool _dimScreenMode = false;
@@ -364,7 +368,27 @@ class _TimerViewState extends State<TimerView> {
     if (!_isChainingNext) {
       WakelockPlus.disable();
     }
+    KeepAliveService.release(this);
     super.dispose();
+  }
+
+  String _keepAliveText() => _isOvertime
+      ? 'Overtime +${TimerLogicHelper.formatMinutesToMmSs(_overtimeSeconds / 60)}'
+      : '${TimerLogicHelper.formatMinutesToMmSs(_remainingSeconds / 60)} left';
+
+  void _holdKeepAlive() {
+    _notifiedText = _keepAliveText();
+    KeepAliveService.acquire(this, KeepAliveKind.timer,
+        title: _currentItem.name, text: _notifiedText!);
+  }
+
+  // Ticks run 10 times a second; the plugin rebuilds the whole notification
+  // on every update, so send only when the shown text changes.
+  void _notifyKeepAlive() {
+    final text = _keepAliveText();
+    if (text == _notifiedText) return;
+    _notifiedText = text;
+    KeepAliveService.update(this, text: text);
   }
 
   void _toggleTimer() {
@@ -412,10 +436,12 @@ class _TimerViewState extends State<TimerView> {
           _log.info('Running countdown timer');
           _runCountdown();
         }
+        _holdKeepAlive();
       } else {
         _log.info('Timer paused, disabling wakelock.');
         _timer?.cancel();
         WakelockPlus.disable();
+        KeepAliveService.release(this);
 
         // Ensure UI is visible when pausing
         _shouldFadeUI = false;
@@ -437,6 +463,7 @@ class _TimerViewState extends State<TimerView> {
           (_preciseElapsedSeconds / _preciseSubdivisionInterval).floor();
     }
 
+    _clock.start(_overtimeSeconds);
     _timer = Timer.periodic(const Duration(milliseconds: 100), (timer) {
       if (_isPaused) {
         timer.cancel();
@@ -444,7 +471,7 @@ class _TimerViewState extends State<TimerView> {
       }
 
       setState(() {
-        _overtimeSeconds += 0.1; // 100ms increments
+        _overtimeSeconds = _clock.seconds;
         _preciseElapsedSeconds = totalSeconds + _overtimeSeconds;
 
         // Check if we've crossed a subdivision boundary in overtime
@@ -461,6 +488,7 @@ class _TimerViewState extends State<TimerView> {
           }
         }
       });
+      _notifyKeepAlive();
     });
   }
 
@@ -475,15 +503,15 @@ class _TimerViewState extends State<TimerView> {
     }
 
     final subdivisions = _currentItem.subdivisions;
+    final totalSeconds = (_todaysTargetMinutes * 60);
     if (subdivisions != null && subdivisions > 1) {
-      final totalSeconds = (_todaysTargetMinutes * 60);
-
       // Calculate precise subdivision interval without rounding
       _preciseSubdivisionInterval = totalSeconds / subdivisions;
       _preciseElapsedSeconds = totalSeconds - _remainingSeconds;
       _lastTriggeredSubdivision =
           (_preciseElapsedSeconds / _preciseSubdivisionInterval).floor();
 
+      _clock.start(totalSeconds - _remainingSeconds);
       _timer = Timer.periodic(const Duration(milliseconds: 100), (timer) {
         if (_isPaused) {
           timer.cancel();
@@ -491,11 +519,13 @@ class _TimerViewState extends State<TimerView> {
         }
 
         setState(() {
-          _remainingSeconds -= 0.1; // 100ms decrements
+          _remainingSeconds = totalSeconds - _clock.seconds;
           _preciseElapsedSeconds = totalSeconds - _remainingSeconds;
 
           // Check for immediate completion when reaching 0
           if (_remainingSeconds <= 0) {
+            // A late catch-up tick must never save more than the target.
+            _remainingSeconds = 0;
             _log.info('Timer completed at zero.');
             timer.cancel();
             _onTimerComplete();
@@ -516,8 +546,10 @@ class _TimerViewState extends State<TimerView> {
             }
           }
         });
+        _notifyKeepAlive();
       });
     } else {
+      _clock.start(totalSeconds - _remainingSeconds);
       _timer = Timer.periodic(const Duration(milliseconds: 100), (timer) {
         if (_isPaused) {
           timer.cancel();
@@ -525,16 +557,19 @@ class _TimerViewState extends State<TimerView> {
         }
 
         setState(() {
-          _remainingSeconds -= 0.1; // 100ms decrements
+          _remainingSeconds = totalSeconds - _clock.seconds;
 
           // Check for immediate completion when reaching 0
           if (_remainingSeconds <= 0) {
+            // A late catch-up tick must never save more than the target.
+            _remainingSeconds = 0;
             _log.info('Timer completed at zero.');
             timer.cancel();
             _onTimerComplete();
             return;
           }
         });
+        _notifyKeepAlive();
       });
     }
   }
@@ -572,6 +607,11 @@ class _TimerViewState extends State<TimerView> {
     if (!widget.autoAdvance) {
       WakelockPlus.disable();
       _log.info('Wakelock disabled.');
+      // The finish bell runs up to ~24 s; stopping the service sooner lets
+      // Android silence or freeze it mid-bell.
+      Future.delayed(const Duration(seconds: 30), () {
+        if (_isPaused) KeepAliveService.release(this);
+      });
     }
 
     // Perform heavy operations (file I/O) after the bell has started playing
@@ -606,6 +646,7 @@ class _TimerViewState extends State<TimerView> {
     _dimTimer?.cancel(); // Cancel dimming timer if active
     _log.info('Timer stopped');
     WakelockPlus.disable();
+    KeepAliveService.release(this);
 
     // Restore screen brightness when exiting
     if (_dimScreenMode) {
@@ -853,11 +894,25 @@ class _TimerViewState extends State<TimerView> {
             ),
           ),
         );
+
+        // No frames are drawn while the screen is off, and the next timer only
+        // builds (and auto-starts) inside a frame.
+        if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+          WidgetsBinding.instance.scheduleForcedFrame();
+        }
       } else {
         // For other task types, exit to main UI
         widget.onExitCallback();
         Navigator.of(context).pop();
       }
+
+      // dispose waits for the route transition, which draws no frames while
+      // the screen is off, so a chain ending there would hold the wake lock
+      // until the screen comes on. Releasing at once would stop the service
+      // before the next timer's first frame acquires it, and Android refuses
+      // a new start from the background; 30 s leaves time for that acquire.
+      Future.delayed(
+          const Duration(seconds: 30), () => KeepAliveService.release(this));
     }
   }
 
@@ -1228,6 +1283,9 @@ class _TimerViewState extends State<TimerView> {
 
     // Disable wakelock
     WakelockPlus.disable();
+    // Nothing counts while the edit screen is open; the cancel path
+    // re-acquires when the timer resumes.
+    KeepAliveService.release(this);
 
     final updatedItem = await Navigator.push<DailyThing>(
       context,
@@ -1283,6 +1341,7 @@ class _TimerViewState extends State<TimerView> {
         } else {
           _runCountdown();
         }
+        _holdKeepAlive();
       }
     }
   }

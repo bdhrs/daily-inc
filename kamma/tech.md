@@ -10,6 +10,7 @@
 - **Audio:** audioplayers
 - **File I/O:** file_picker, path_provider
 - **Networking:** dio, http (used for update checks)
+- **Background service:** flutter_foreground_task 9.2.2 (one shared foreground service, `KeepAliveService`)
 - **Other:** uuid, intl, google_fonts, wakelock_plus, screen_brightness, flutter_markdown
 
 ## Constraints
@@ -39,6 +40,15 @@
   in that nothing resets, so an early return leaves the control dead for the rest
   of the session. Before adding a "stay here" branch to any exit path, grep the
   callers for latch flags that only ever get set.
+- The plugin has one foreground service for the whole app. Timer and stopwatch
+  screens and the update download share it through `KeepAliveService`
+  (`acquire`/`release` per holder, calls queued one at a time); never call
+  `FlutterForegroundTask.startService`/`stopService` directly. On 9.2.2 the
+  Dart `stopWithTask` option must stay **unset**: `true` installs
+  `TrackVisibilityUtils`, which stops the service the moment no activity is
+  resumed (seen on the phone 2026-11-03: service gone 15 ms after leaving, app
+  frozen, bells silent). Swipe-away is handled by `android:stopWithTask="true"`
+  on the manifest `<service>`. Recheck both if the plugin is upgraded.
 - `DailyThing.todayValue` (→ `IncrementCalculator.calculateTodayValue`) is the
   single authority for an item's current target. It is history-driven: base from
   the last entry before today, then increment, grace period, missed-day penalty,

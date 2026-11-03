@@ -20,6 +20,7 @@
 ## Testing
 - Run `flutter test --no-pub` before marking any implementation complete. New code can expose pre-existing test failures that must be fixed before review.
 - The suite has no widget tests: nothing covers `TimerView`, `StopwatchView`, or the add/edit form. A green `flutter test` says nothing about view behaviour — changes there need a real device run.
+- In a device run, confirm the state from the phone, not from the tester's report: the timer screen keeps the display awake until the power button is pressed (check `adb shell dumpsys power | grep mWakefulness` — `Dozing` means off), and "swipe away" must name the recent-apps card, not the notification. Filter logcat by `daily_inc` and the app's PID; a plain `flutter` pattern also catches other Flutter apps.
 
 ## Running the Analyzer
 - The first `flutter analyze` in a fresh clone rewrites `analysis_options.yaml`

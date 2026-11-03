@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:daily_inc/src/core/run_clock.dart';
 import 'package:daily_inc/src/data/data_manager.dart';
 import 'package:daily_inc/src/models/daily_thing.dart';
+import 'package:daily_inc/src/services/keep_alive_service.dart';
 import 'package:daily_inc/src/services/notification_service.dart';
 import 'package:daily_inc/src/views/helpers/audio_helper.dart';
 import 'package:daily_inc/src/models/history_entry.dart';
@@ -49,6 +51,8 @@ class StopwatchView extends StatefulWidget {
 
 class _StopwatchViewState extends State<StopwatchView> {
   double _elapsedSeconds = 0.0;
+  final RunClock _clock = RunClock();
+  String? _notifiedText;
   bool _isPaused = true;
   bool _hasStarted = false;
   Timer? _timer;
@@ -310,6 +314,7 @@ class _StopwatchViewState extends State<StopwatchView> {
     _nextTaskNameTimer?.cancel();
     _fadeUITimer?.cancel();
     WakelockPlus.disable();
+    KeepAliveService.release(this);
     super.dispose();
   }
 
@@ -321,6 +326,7 @@ class _StopwatchViewState extends State<StopwatchView> {
         _log.info('Stopwatch started, enabling wakelock.');
         _hasStarted = true;
         WakelockPlus.enable();
+        _holdKeepAlive();
 
         if (_dimScreenMode) {
           _startDimmingProcess();
@@ -335,11 +341,30 @@ class _StopwatchViewState extends State<StopwatchView> {
         _log.info('Stopwatch paused, disabling wakelock.');
         _timer?.cancel();
         WakelockPlus.disable();
+        KeepAliveService.release(this);
         _shouldFadeUI = false;
         _fadeUITimer?.cancel();
         _fadeUITimer = null;
       }
     });
+  }
+
+  String _keepAliveText() =>
+      TimerLogicHelper.formatMinutesToMmSs(_elapsedSeconds / 60);
+
+  void _holdKeepAlive() {
+    _notifiedText = _keepAliveText();
+    KeepAliveService.acquire(this, KeepAliveKind.timer,
+        title: _currentItem.name, text: _notifiedText!);
+  }
+
+  // Ticks run 10 times a second; the plugin rebuilds the whole notification
+  // on every update, so send only when the shown text changes.
+  void _notifyKeepAlive() {
+    final text = _keepAliveText();
+    if (text == _notifiedText) return;
+    _notifiedText = text;
+    KeepAliveService.update(this, text: text);
   }
 
   void _runStopwatch() {
@@ -348,6 +373,7 @@ class _StopwatchViewState extends State<StopwatchView> {
     if (subdivisions != null && subdivisions > 0) {
       _preciseSubdivisionInterval = subdivisions * 60.0;
 
+      _clock.start(_elapsedSeconds);
       _timer = Timer.periodic(const Duration(milliseconds: 100), (timer) {
         if (_isPaused) {
           timer.cancel();
@@ -355,7 +381,7 @@ class _StopwatchViewState extends State<StopwatchView> {
         }
 
         setState(() {
-          _elapsedSeconds += 0.1;
+          _elapsedSeconds = _clock.seconds;
 
           if (_preciseSubdivisionInterval > 0) {
             final currentSubdivision =
@@ -369,8 +395,10 @@ class _StopwatchViewState extends State<StopwatchView> {
             }
           }
         });
+        _notifyKeepAlive();
       });
     } else {
+      _clock.start(_elapsedSeconds);
       _timer = Timer.periodic(const Duration(milliseconds: 100), (timer) {
         if (_isPaused) {
           timer.cancel();
@@ -378,8 +406,9 @@ class _StopwatchViewState extends State<StopwatchView> {
         }
 
         setState(() {
-          _elapsedSeconds += 0.1;
+          _elapsedSeconds = _clock.seconds;
         });
+        _notifyKeepAlive();
       });
     }
   }
@@ -397,6 +426,7 @@ class _StopwatchViewState extends State<StopwatchView> {
     _dimTimer?.cancel();
     _log.info('Stopwatch stopped');
     WakelockPlus.disable();
+    KeepAliveService.release(this);
 
     if (_dimScreenMode) {
       _restoreScreenBrightness();
@@ -418,8 +448,8 @@ class _StopwatchViewState extends State<StopwatchView> {
 
   Future<void> _saveProgress() async {
     final today = DateUtils.dateOnly(DateTime.now());
-    final totalMinutes = _elapsedSeconds / 60;
-    final newTotalMinutes = _todaysAccumulatedMinutes + totalMinutes;
+    // _elapsedSeconds already starts from today's saved total (_initializeState).
+    final newTotalMinutes = _elapsedSeconds / 60;
 
     _log.info(
         'Saving progress. Total time: ${newTotalMinutes.toStringAsFixed(2)} min');
@@ -824,6 +854,9 @@ class _StopwatchViewState extends State<StopwatchView> {
     }
 
     WakelockPlus.disable();
+    // Nothing counts while the edit screen is open; the cancel path
+    // re-acquires when the stopwatch resumes.
+    KeepAliveService.release(this);
 
     final updatedItem = await Navigator.push<DailyThing>(
       context,
@@ -839,7 +872,6 @@ class _StopwatchViewState extends State<StopwatchView> {
     );
 
     if (updatedItem != null) {
-      _log.info('Item updated: ${updatedItem.name}');
       if (mounted) {
         setState(() {
           _currentItem = updatedItem;
@@ -853,6 +885,7 @@ class _StopwatchViewState extends State<StopwatchView> {
           _startDimmingProcess();
         }
         _runStopwatch();
+        _holdKeepAlive();
       }
     }
   }

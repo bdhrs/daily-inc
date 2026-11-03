@@ -6,7 +6,7 @@ import 'package:logging/logging.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'foreground_download_service.dart';
+import 'keep_alive_service.dart';
 import 'update_service.dart';
 
 enum AppUpdateStatus { idle, checking, downloading, readyToInstall }
@@ -121,14 +121,22 @@ class AppUpdateController extends ChangeNotifier {
       progress: 0,
     ));
 
-    await ForegroundDownloadService.startAppDownload();
+    await KeepAliveService.acquire(
+      KeepAliveService.download,
+      KeepAliveKind.download,
+      title: 'Downloading update…',
+      text: 'Preparing download',
+    );
     try {
       final file = await _service.downloadUpdate(
         onProgress: (count, total) {
           if (total > 0) {
             final progress = count / total;
             _update(state.copyWith(progress: progress));
-            ForegroundDownloadService.updateProgress(progress);
+            KeepAliveService.update(
+              KeepAliveService.download,
+              text: 'Downloading update… ${(progress * 100).toStringAsFixed(0)}%',
+            );
           }
         },
       );
@@ -143,7 +151,7 @@ class AppUpdateController extends ChangeNotifier {
     } catch (_) {
       _update(state.copyWith(status: AppUpdateStatus.idle));
     } finally {
-      await ForegroundDownloadService.stop();
+      await KeepAliveService.release(KeepAliveService.download);
     }
   }
 
