@@ -42,10 +42,11 @@ adb logcat | grep -i flutter
 
 ### Update Icons
 1) Edit `assets/icon/icon.svg`
-2) Export `assets/icon/icon.png`
-3) Generate:
+2) Export the circular logo with transparent corners to `assets/icon/icon.png` (used for legacy Android, macOS, and web)
+3) Unhide the full-bleed `#1d99ff` background rectangle in `assets/icon/icon.svg` and export a solid square to `assets/icon/icon_foreground.png` (used for Android adaptive icons and iOS, avoiding white corners or halo seams on squircle masks)
+4) Generate:
 ```bash
-flutter pub run flutter_launcher_icons
+dart run flutter_launcher_icons
 ```
 
 ### Test and Analyze
