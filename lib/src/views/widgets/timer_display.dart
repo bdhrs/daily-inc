@@ -16,6 +16,11 @@ class TimerDisplayWidget extends StatelessWidget {
   final VoidCallback onTap;
   final bool isOvertime;
 
+  /// Ring total for lap mode (e.g. one stopwatch lap per bell period).
+  /// When null, the ring uses [totalTime] and [elapsedTime] as before.
+  final double? lapTotalTime;
+  final double? lapElapsedTime;
+
   const TimerDisplayWidget({
     super.key,
     required this.totalTime,
@@ -23,6 +28,8 @@ class TimerDisplayWidget extends StatelessWidget {
     required this.subdivisions,
     required this.onTap,
     required this.isOvertime,
+    this.lapTotalTime,
+    this.lapElapsedTime,
   });
 
   /// Formats minutes to MM:SS string representation
@@ -36,8 +43,8 @@ class TimerDisplayWidget extends StatelessWidget {
       builder: (context, constraints) {
         return CustomPaint(
           painter: TimerPainter(
-            totalTime: totalTime,
-            elapsedTime: elapsedTime,
+            totalTime: lapTotalTime ?? totalTime,
+            elapsedTime: lapElapsedTime ?? elapsedTime,
             subdivisions: subdivisions,
           ),
           child: SizedBox(

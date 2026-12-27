@@ -7,6 +7,7 @@ import 'package:daily_inc/src/models/daily_thing.dart';
 import 'package:daily_inc/src/services/keep_alive_service.dart';
 import 'package:daily_inc/src/services/notification_service.dart';
 import 'package:daily_inc/src/views/helpers/audio_helper.dart';
+import 'package:daily_inc/src/views/helpers/timer_logic.dart' as timer_logic;
 import 'package:daily_inc/src/models/history_entry.dart';
 import 'package:daily_inc/src/views/add_edit_daily_item_view.dart';
 import 'package:daily_inc/src/views/widgets/next_task_arrow.dart';
@@ -373,6 +374,14 @@ class _StopwatchViewState extends State<StopwatchView> {
     if (subdivisions != null && subdivisions > 0) {
       _preciseSubdivisionInterval = subdivisions * 60.0;
 
+      // Derive the bell baseline from the elapsed time. A bell period edited
+      // mid-run (back from the edit screen now saves and resumes) must not
+      // keep the old counter, or bells go silent until the old count catches
+      // up, or one old bell fires at once.
+      _lastTriggeredSubdivision =
+          (_elapsedSeconds / _preciseSubdivisionInterval).floor();
+      _completedSubdivisions = _lastTriggeredSubdivision;
+
       _clock.start(_elapsedSeconds);
       _timer = Timer.periodic(const Duration(milliseconds: 100), (timer) {
         if (_isPaused) {
@@ -529,6 +538,11 @@ class _StopwatchViewState extends State<StopwatchView> {
 
   @override
   Widget build(BuildContext context) {
+    final ring = timer_logic.TimerLogicHelper.stopwatchRingParameters(
+      bellPeriodMinutes: _currentItem.subdivisions,
+      elapsedMinutes: _elapsedSeconds / 60,
+    );
+
     if (_isNoteViewMode) {
       return NoteViewWidget(
         currentItem: _currentItem,
@@ -774,7 +788,9 @@ class _StopwatchViewState extends State<StopwatchView> {
                       child: TimerDisplayWidget(
                         totalTime: 0,
                         elapsedTime: _elapsedSeconds / 60,
-                        subdivisions: _currentItem.subdivisions ?? 0,
+                        lapTotalTime: ring.ringTotalMinutes,
+                        lapElapsedTime: ring.ringElapsedMinutes,
+                        subdivisions: ring.marks,
                         onTap: _toggleStopwatch,
                         isOvertime: true,
                       ),
@@ -871,15 +887,17 @@ class _StopwatchViewState extends State<StopwatchView> {
       ),
     );
 
-    if (updatedItem != null) {
-      if (mounted) {
+    if (mounted) {
+      if (updatedItem != null) {
         setState(() {
           _currentItem = updatedItem;
         });
+      } else {
+        _log.info('Edit cancelled.');
       }
-    } else {
-      _log.info('Edit cancelled.');
-      if (!_isPaused && mounted) {
+      // Save and cancel both close the screen that paused the run; either
+      // way the stopwatch carries on.
+      if (!_isPaused) {
         WakelockPlus.enable();
         if (_dimScreenMode) {
           _startDimmingProcess();

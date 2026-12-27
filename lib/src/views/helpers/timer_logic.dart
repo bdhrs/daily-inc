@@ -158,4 +158,25 @@ class TimerLogicHelper {
 
     return (preciseElapsedSeconds / preciseSubdivisionInterval).floor();
   }
+
+  /// Ring parameters for the stopwatch dial. The bell period is stored in
+  /// minutes, not as a count of parts, so the ring fills one lap per period
+  /// and carries a single mark at the lap start instead of one mark per
+  /// minute. Without a bell period the ring stays a plain full circle.
+  static ({double ringTotalMinutes, double ringElapsedMinutes, int marks})
+      stopwatchRingParameters({
+    required int? bellPeriodMinutes,
+    required double elapsedMinutes,
+  }) {
+    if (bellPeriodMinutes == null || bellPeriodMinutes <= 0) {
+      return (ringTotalMinutes: 0, ringElapsedMinutes: elapsedMinutes, marks: 0);
+    }
+
+    final period = bellPeriodMinutes.toDouble();
+    return (
+      ringTotalMinutes: period,
+      ringElapsedMinutes: elapsedMinutes % period,
+      marks: 1,
+    );
+  }
 }

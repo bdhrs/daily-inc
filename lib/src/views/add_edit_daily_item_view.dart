@@ -68,6 +68,11 @@ class _AddEditDailyItemViewState extends State<AddEditDailyItemView> {
   String? _selectedBellSoundPath; // New state variable for bell sound
   String? _selectedSubdivisionBellSoundPath;
   bool _isUpdatingFromIncrement = false;
+  // A save runs through several awaits; a second back press must not start it twice.
+  bool _isSubmitting = false;
+  // What the form and its sequence held on open, so back saves only real edits.
+  String? _openedForm;
+  String? _openedParentSequenceId;
   double _todayValue = 0.0;
   bool _notificationEnabled = false;
   List<String> _childIds = [];
@@ -204,7 +209,39 @@ class _AddEditDailyItemViewState extends State<AddEditDailyItemView> {
 
     // Store original template parameters for change detection
     _storeOriginalTemplate();
+
+    // Registered after the increment setup above, which can adjust the duration.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _openedForm = _formSnapshot();
+    });
   }
+
+  String _formSnapshot() => [
+        _iconController.text,
+        _nameController.text,
+        _selectedItemType,
+        _startDateController.text,
+        _startValueController.text,
+        _durationController.text,
+        _endValueController.text,
+        _categoryController.text,
+        _selectedIntervalType,
+        _intervalValue,
+        _selectedWeekdays,
+        _selectedNagTime,
+        _nagMessageController.text,
+        _notificationEnabled,
+        _selectedStartBellSoundPath,
+        _selectedBellSoundPath,
+        _subdivisionsController.text,
+        _selectedSubdivisionBellSoundPath,
+        _notesController.text,
+        _childIds,
+        _autoPlay,
+        _autoStart,
+        _chainDelayMinutesController.text,
+        _chainDelaySecondsController.text,
+      ].join('\u0000');
 
   @override
   void didChangeDependencies() {
@@ -527,6 +564,7 @@ class _AddEditDailyItemViewState extends State<AddEditDailyItemView> {
       setState(() {
         _allDailyThings = items;
         _parentSequenceId = parentSeqId ?? widget.initialParentSequenceId;
+        _openedParentSequenceId = _parentSequenceId;
       });
     } catch (e) {
       _log.warning('Could not load all items: $e');
@@ -680,7 +718,9 @@ class _AddEditDailyItemViewState extends State<AddEditDailyItemView> {
 
   void _submitDailyItem() async {
     _log.info('Attempting to submit daily item');
+    if (_isSubmitting) return;
     if (_formKey.currentState!.validate()) {
+      _isSubmitting = true;
       _log.info('Form is valid');
       try {
         // Trim all text inputs
@@ -913,6 +953,7 @@ class _AddEditDailyItemViewState extends State<AddEditDailyItemView> {
         widget.onSubmitCallback();
         Navigator.of(context).pop(newItem);
       } catch (e, s) {
+        _isSubmitting = false;
         _log.severe('Error submitting daily item', e, s);
         if (!mounted) return;
         ScaffoldMessenger.of(context)
@@ -1043,7 +1084,7 @@ class _AddEditDailyItemViewState extends State<AddEditDailyItemView> {
       goalLabel = 'End Value';
     }
 
-    return Scaffold(
+    final Widget screen = Scaffold(
       appBar: AppBar(
         title: Text(
           widget.dailyThing == null ? 'New Daily Thing' : 'Edit Daily Thing',
@@ -1898,11 +1939,13 @@ class _AddEditDailyItemViewState extends State<AddEditDailyItemView> {
                       onPressed: () => Navigator.of(context).pop(),
                       child: const Text('Cancel'),
                     ),
-                    const SizedBox(width: 8),
-                    ElevatedButton(
-                      onPressed: _submitDailyItem,
-                      child: Text(widget.dailyThing == null ? 'Add' : 'Update'),
-                    ),
+                    if (widget.dailyThing == null) ...[
+                      const SizedBox(width: 8),
+                      ElevatedButton(
+                        onPressed: _submitDailyItem,
+                        child: const Text('Add'),
+                      ),
+                    ],
                   ],
                 ),
               ],
@@ -1910,6 +1953,30 @@ class _AddEditDailyItemViewState extends State<AddEditDailyItemView> {
           ),
         ),
       ),
+    );
+
+    // A new item keeps the old flow: back discards, Add saves. An existing
+    // item saves when the user leaves through the back arrow or the back
+    // gesture; Cancel still discards.
+    if (widget.dailyThing == null) {
+      return screen;
+    }
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop || _isSubmitting) return;
+        if (_formSnapshot() == _openedForm &&
+            _parentSequenceId == _openedParentSequenceId) {
+          Navigator.of(context).pop();
+        } else if (_formKey.currentState!.validate()) {
+          _submitDailyItem();
+        } else if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('Fix the highlighted fields to save')));
+        }
+      },
+      child: screen,
     );
   }
 }
